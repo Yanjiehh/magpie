@@ -38,6 +38,7 @@ import (
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/routes"
 	"github.com/yetone/magpie/internal/usage"
 )
@@ -206,18 +207,39 @@ func (m *mw) routing(n string) string {
 
 var badPrefix = lazyre.New(`[^A-Za-z0-9._-]+`)
 
+// seatWindow is one window of a routes.Seat as a strategy is given it.
+type seatWindow struct {
+	Name      string  `json:"name"`
+	Used      float64 `json:"used"`
+	Amount    float64 `json:"amount,omitempty"`
+	Limit     float64 `json:"limit,omitempty"`
+	Unit      string  `json:"unit,omitempty"`
+	ResetsAt  int64   `json:"resetsAt,omitempty"`  // unix ms
+	RunsOutAt int64   `json:"runsOutAt,omitempty"` // unix ms
+	RunsOut   float64 `json:"runsOut,omitempty"`
+	Outlasts  float64 `json:"outlasts,omitempty"`
+	Aside     bool    `json:"aside,omitempty"`
+	Credits   bool    `json:"credits,omitempty"`
+	Model     string  `json:"model,omitempty"`
+}
+
 // seatJSON is a routes.Seat as a strategy is given it.
 type seatJSON struct {
-	Key     string  `json:"key"`
-	Account bool    `json:"account"`
-	Known   bool    `json:"known"`
-	Learns  bool    `json:"learns"`
-	Used    float64 `json:"used"`
-	Soon    []int64 `json:"soon"` // unix ms
-	Pace    float64 `json:"pace"`
-	Weight  int     `json:"weight"`
-	Resting bool    `json:"resting"`
-	Tokens  float64 `json:"tokens"`
+	Key          string       `json:"key"`
+	Account      bool         `json:"account"`
+	Known        bool         `json:"known"`
+	Learns       bool         `json:"learns"`
+	Used         float64      `json:"used"`
+	Soon         []int64      `json:"soon"` // unix ms
+	Lapse        int64        `json:"lapse,omitempty"`
+	Lapsing      float64      `json:"lapsing,omitempty"`
+	Pace         float64      `json:"pace"`
+	Weight       int          `json:"weight"`
+	Resting      bool         `json:"resting"`
+	Tokens       float64      `json:"tokens"`
+	Windows      []seatWindow `json:"windows,omitempty"`
+	Expiring     float64      `json:"expiring,omitempty"`
+	ExpiringUnit string       `json:"expiringUnit,omitempty"`
 }
 
 var errBusy = errors.New("its runtime was busy past the time a strategy has")
@@ -240,13 +262,36 @@ func (m *mw) strategy(s strat) routes.Strategy {
 // order asks h for seats' order, checked to be a permutation of them.
 func (m *mw) order(h moejs.Hook, pool string, seats []routes.Seat) ([]int, error) {
 	start := time.Now()
+	at := time.Now()
 	list := make([]seatJSON, len(seats))
 	for i, s := range seats {
 		soon := make([]int64, len(s.Soon))
 		for j, t := range s.Soon {
 			soon[j] = t.UnixMilli()
 		}
-		list[i] = seatJSON{s.Key, s.Account, s.Known, s.Learns, s.Used, soon, s.Pace, s.Weight, s.Resting, s.Tokens}
+		wins := provider.SeatWindows(s.Key)
+		expiring, expiringUnit := provider.ExpiringOf(wins, at)
+		item := seatJSON{Key: s.Key, Account: s.Account, Known: s.Known, Learns: s.Learns, Used: s.Used, Soon: soon,
+			Lapsing: s.Lapsing, Pace: s.Pace, Weight: s.Weight, Resting: s.Resting, Tokens: s.Tokens,
+			Expiring: expiring, ExpiringUnit: expiringUnit}
+		if !s.Lapse.IsZero() {
+			item.Lapse = s.Lapse.UnixMilli()
+		}
+		if len(wins) > 0 {
+			item.Windows = make([]seatWindow, len(wins))
+			for j, w := range wins {
+				sw := seatWindow{Name: w.Name, Used: w.Used, Amount: w.Amount, Limit: w.Limit, Unit: w.Unit,
+					RunsOut: w.RunsOut, Outlasts: w.Outlasts, Aside: w.Aside, Credits: w.Credits, Model: w.Model}
+				if !w.ResetsAt.IsZero() {
+					sw.ResetsAt = w.ResetsAt.UnixMilli()
+				}
+				if !w.RunsOutAt.IsZero() {
+					sw.RunsOutAt = w.RunsOutAt.UnixMilli()
+				}
+				item.Windows[j] = sw
+			}
+		}
+		list[i] = item
 	}
 	b, err := json.Marshal(list)
 	if err != nil {
